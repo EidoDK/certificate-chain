@@ -2,19 +2,32 @@
 
 One weekly renewal batch. Several certificate consumers. One deliberate WebStation restart.
 
-Over the course of fighting [comatose printers](KEEPALIVE_URL), restarting WebStations, and generally dealing with appliances that refuse to renew certificates reliably, I have worked my way toward a comprehensive and complete certificate chain.
+Over the course of fighting [comatose printers](https://github.com/EidoDK/keepalive), 
+restarting WebStations, and generally dealing with appliances that refuse to renew 
+certificates reliably, I have worked my way toward a comprehensive and complete 
+certificate chain.
 
-Somewhere along the way, I ended up completely tearing Synology's Web API apart and writing my own calls to make it do what I actually wanted in the first place.
+Somewhere along the way, I ended up completely tearing Synology's Web API apart 
+and writing my own calls to make it do what I actually wanted in the first place.
 
-I have a habit of fixing one automation problem and accidentally discovering the next three.
+I have a habit of fixing one automation problem and accidentally discovering the 
+next three.
 
-[`Ugly_Reload`](https://github.com/EidoDK/Ugly_Reload) began because four forced certificate renewals could finish faster than one Synology WebStation restart. That created a race in which later certificate deployments could arrive while an earlier restart was still in progress.
+[`Ugly_Reload`](https://github.com/EidoDK/Ugly_Reload) began because four forced 
+certificate renewals could finish faster than one Synology WebStation restart. 
 
-Ugly\_Reload removed that race. The first certificates could be installed without restarting WebStation, and the final certificate could perform one deliberate restart after the complete batch was already in place.
+That created a race in which later certificate deployments could arrive while an
+earlier restart was still in progress.
+
+Ugly\_Reload removed that race. The first certificates could be installed without
+restarting WebStation, and the final certificate could perform one deliberate 
+restart after the complete batch was already in place.
 
 Problem solved.
 
-Except Nginx Proxy Manager, Pi-hole, Plex and the router still wanted the same certificate material in different formats, in different directories and on different machines.
+Except Nginx Proxy Manager, Pi-hole, Plex and the router still wanted the same 
+certificate material in different formats, in different directories and on 
+different machines.
 
 Apparently renewing certificates is the easy part.
 
