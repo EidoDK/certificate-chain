@@ -1,7 +1,8 @@
 * text=auto
 *.sh text eol=lf
 *.md text eol=lf
+*.cfg text eol=lf
+*.cfg.example text eol=lf
 LICENSE text eol=lf
 Dockerfile text eol=lf
 docker-compose.yml text eol=lf
-
