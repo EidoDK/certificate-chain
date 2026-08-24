@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: MIT
+
+##############################################################################
+# certificate-chain.cfg.example - local settings for certificate-chain.sh.
+#
+# Copy this file to certificate-chain.cfg beside the script and replace every
+# example value with the installation's real paths, names, domains and NPM IDs.
+# The live cfg is deliberately separate from the public program so updating the
+# shell script never means reapplying private installation details to its code.
+#
+# This file is sourced by POSIX sh. Keep it to trusted shell assignments, quote
+# values containing spaces and preserve the multiline certificate-table form.
+##############################################################################
+
+# ACME owns the source material. The staging server name is explicit because a
+# staging renewal must never fall back to the production Let's Encrypt server.
+
+ACME_HOME="/usr/local/share/acme.sh"
+ACME_SERVER="letsencrypt"
+ACME_STAGING_SERVER="letsencrypt_test"
+
+# ACME_SH normally becomes $ACME_HOME/acme.sh. Uncomment only when the program
+# and its certificate/configuration home intentionally live in different paths.
+
+# ACME_SH="/path/to/acme.sh"
+
+# Ninety days matches the useful certificate lifetime. Housekeeping removes
+# only the tightly named script-created data described in certificate-chain.sh.
+
+BACKUP_DIR="/volume1/Backup Target/certs"
+RETENTION_DAYS=90
+
+# NPM receives certificate files directly. Its SQLite metadata is repaired by
+# certificate ID because copying files underneath NPM does not update expires_on.
+
+NPM_SSL="/volume1/docker/nginx/data/custom_ssl"
+NPM_DB="/volume1/docker/nginx/data/database.sqlite"
+NPM_CONTAINER="nginx"
+
+# Pi-hole consumes one combined full-chain and private-key PEM file.
+
+PIHOLE_DIR="/volume1/docker/pihole/pihole"
+PIHOLE_CONTAINER="pihole"
+
+# The NAS stages three stable filenames here for the router's later import job.
+
+ROUTER_DST="/volume1/router-cert/Incoming"
+
+# Plex receives a PKCS#12 bundle. The script derives PLEX_P12, PLEX_UNIT and
+# PLEX_PREFERENCES from these two values unless an unusual installation sets an
+# explicit override below. The PKCS#12 password remains in Plex Preferences.
+
+PLEX_PACKAGE="PlexMediaServer"
+PLEX_DIR="/volume1/docker/plexcert"
+
+# PLEX_P12="$PLEX_DIR/wildcard.p12"
+# PLEX_UNIT="pkgctl-$PLEX_PACKAGE.service"
+# PLEX_PREFERENCES="/var/packages/$PLEX_PACKAGE/shares/$PLEX_PACKAGE/AppData/Plex Media Server/Preferences.xml"
+
+# This wildcard supplies Pi-hole, Plex and the router handoff. It must also be
+# present in CERTIFICATES so renewal and the three consumers share one source.
+
+PRIMARY_DOMAIN="router.example"
+
+# Each record is domain:NPM-ID. Order matters: the early certificates may use a
+# no-restart deployment hook, while PRIMARY_DOMAIN remains last and performs the
+# one deliberate DSM/WebStation restart at the end of the renewal batch.
+
+CERTIFICATES="
+mail.example:6
+services.example:7
+survey.example:8
+$PRIMARY_DOMAIN:9
+"
