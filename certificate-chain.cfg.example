@@ -28,6 +28,7 @@ ACME_STAGING_SERVER="letsencrypt_test"
 # only the tightly named script-created data described in certificate-chain.sh.
 
 BACKUP_DIR="/volume1/Backup Target/certs"
+ACME_HOME_BACKUP_DIR="/volume1/Backup Target/acme.sh"
 RETENTION_DAYS=90
 
 # NPM receives certificate files directly. Its SQLite metadata is repaired by

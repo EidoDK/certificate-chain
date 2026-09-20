@@ -41,7 +41,8 @@ Convincing the household that renewal happened requires administration.
 
 It force-renews every configured wildcard certificate through `acme.sh`, backs
 up the resulting certificate directories and deploys the same known source
-material to every consumer.
+material to every consumer. After a successful production chain it also archives
+the complete ACME home as the final known-good recovery state.
 
 The primary wildcard is used for Pi-hole, Plex and the router handoff. Every
 configured wildcard is copied to its matching Nginx Proxy Manager certificate
@@ -68,13 +69,16 @@ The normal `all` action performs the production sequence in this order:
 5. Stage the primary certificate for the router.
 6. Build and deploy the primary certificate as PKCS#12 for Plex.
 7. Remove tightly named script-created history older than the configured retention period.
+8. Archive the complete ACME home as the final known-good state left by the run.
 
 Independent deployment targets all get their chance. An NPM failure is still a
 failure, but it does not prevent Pi-hole, the router handoff or Plex from
 receiving their own certificate material.
 
-Renewal and backup remain prerequisites. If the source material is not known to
-be complete, deployment does not begin.
+Renewal and per-certificate backup remain prerequisites. If the source material
+is not known to be complete, deployment does not begin. The complete ACME-home
+archive is deliberately last, so a recovery copy is only created after renewal,
+deployment and housekeeping have all succeeded.
 
 ## Relationship with Ugly_Reload
 
@@ -136,6 +140,7 @@ quote values containing spaces and preserve the multiline certificate table.
 | `ACME_SERVER` | Production ACME server name |
 | `ACME_STAGING_SERVER` | Staging ACME server used by the isolated issuance test |
 | `BACKUP_DIR` | Destination for certificate archives and isolated deployment tests |
+| `ACME_HOME_BACKUP_DIR` | Destination for complete ACME-home recovery archives |
 | `RETENTION_DAYS` | Maximum age of tightly named script-created history |
 | `NPM_SSL` | Nginx Proxy Manager custom certificate root |
 | `NPM_DB` | Nginx Proxy Manager SQLite database |
@@ -215,19 +220,40 @@ That would be a surprisingly elaborate way to make every browser angry.
 |---|---|
 | `renew` | Force-renew every configured wildcard certificate |
 | `backup` | Archive every configured ACME certificate directory |
+| `acmebackup` | Archive the complete ACME home as a recovery snapshot |
 | `npm` | Deploy all certificates to NPM and repair its expiry metadata |
 | `pihole` | Deploy the primary certificate to Pi-hole |
 | `plex` | Build and deploy the primary Plex PKCS#12 bundle |
 | `router` | Copy the primary leaf, key and CA to router `Incoming` |
 | `deploy` | Run NPM, Pi-hole, router and Plex deployment |
 | `prune` | Remove tightly named script-created history beyond retention |
-| `all` | Run production renewal, backup, deployment and pruning |
+| `all` | Run production renewal, per-certificate backup, deployment, pruning and final ACME-home backup |
 | `test` | Test all deployment functions without changing production targets |
 | `staging` | Test staging issuance, backup and deployment in isolation |
 | `help` | Show the current interface and loaded configuration path |
 
 Several actions may be supplied in one invocation. They are processed from left
 to right, and the final exit status remembers if one failed.
+
+## Complete ACME home backup
+
+The per-certificate archives are deployment history. They are useful when one
+certificate needs to be inspected or restored, but they are not a complete
+`acme.sh` recovery image.
+
+The `acmebackup` action archives the complete `ACME_HOME` directory into a
+timestamped `acme-home-YYYYMMDD-HHMMSS.tar` file under
+`ACME_HOME_BACKUP_DIR`. That preserves the account state, renewal recipes,
+hooks and certificate material together instead of rebuilding those relationships
+from individual certificate directories.
+
+The normal `all` action performs this backup last. A completed archive therefore
+represents the known-good ACME state left behind after the production renewal,
+deployment and housekeeping steps all succeeded.
+
+The ACME home contains private certificate material and may contain provider or
+account credentials used by renewal hooks. Treat `ACME_HOME_BACKUP_DIR` as a
+sensitive backup location with access controls appropriate for those contents.
 
 ## Nginx Proxy Manager
 
@@ -363,9 +389,10 @@ not.
 Let's Encrypt certificates have a short useful life, so ancient deployment
 history eventually becomes stale rather than reassuring.
 
-The NAS keeps only the explicitly named archive, NPM database backup, Plex
-PKCS#12 backup and failed-test formats created by the script. The router applies
-the same principle to timestamped `Backup` and `Imported` directories.
+The NAS keeps only the explicitly named per-certificate archive, complete
+ACME-home archive, NPM database backup, Plex PKCS#12 backup and failed-test
+formats created by the script. The router applies the same principle to
+timestamped `Backup` and `Imported` directories.
 
 Unexpected names are ignored. Cleanup is deliberately a narrow allowlist, not a
 general invitation for `rm -rf` to express itself creatively.

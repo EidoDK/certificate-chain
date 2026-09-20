@@ -19,7 +19,8 @@
 #   3. Deploy all targets, allowing independent targets to finish their work.
 #   4. Repair NPM's stored expiry dates from the deployed certificates.
 #   5. End a full run by pruning data older than the certificate lifetime.
-#   6. Offer an isolated staging path for testing issuance without production.
+#   6. Archive the complete ACME home as the final known-good Friday state.
+#   7. Offer an isolated staging path for testing issuance without production.
 #
 # Operational notes:
 # The forced renewal is intentional. Every downstream consumer should receive
@@ -147,6 +148,7 @@ validate_configuration()
     [ -n "${ACME_SERVER:-}" ] || die "ACME_SERVER is missing in $CONFIG_FILE"
     [ -n "${ACME_STAGING_SERVER:-}" ] || die "ACME_STAGING_SERVER is missing in $CONFIG_FILE"
     [ -n "${BACKUP_DIR:-}" ] || die "BACKUP_DIR is missing in $CONFIG_FILE"
+    [ -n "${ACME_HOME_BACKUP_DIR:-}" ] || die "ACME_HOME_BACKUP_DIR is missing in $CONFIG_FILE"
     [ -n "${NPM_SSL:-}" ] || die "NPM_SSL is missing in $CONFIG_FILE"
     [ -n "${NPM_DB:-}" ] || die "NPM_DB is missing in $CONFIG_FILE"
     [ -n "${NPM_CONTAINER:-}" ] || die "NPM_CONTAINER is missing in $CONFIG_FILE"
@@ -229,15 +231,16 @@ Configuration:
   Override with CERTIFICATE_CHAIN_CONFIG=/path/to/certificate-chain.cfg
 
 Actions:
-  renew     Renew all certificates with acme.sh
-  backup    Back up all certificate directories
-  npm       Deploy all certificates to Nginx Proxy Manager
+  renew      Renew all certificates with acme.sh
+  backup     Back up all certificate directories
+  acmebackup Back up the complete ACME home
+  npm        Deploy all certificates to Nginx Proxy Manager
   pihole    Deploy the primary certificate to Pi-hole
   plex      Deploy the primary certificate to Plex
   router    Copy the primary certificate to the router Incoming directory
-  deploy    Run npm, pihole, router and plex deployment
-  prune     Remove script-created data older than $RETENTION_DAYS days
-  all       Run renew, backup, deployment and prune
+  deploy     Run npm, pihole, router and plex deployment
+  prune      Remove script-created data older than $RETENTION_DAYS days
+  all        Run renew, backup, deployment, prune and acmebackup
   test      Test all deployments without changing production files
   staging   Test renewal, backup and deployment with Let's Encrypt staging
   help      Show this help
@@ -311,6 +314,14 @@ check_backup_environment()
 {
     require_command tar
     [ -d "$BACKUP_DIR" ] || die "Backup directory not found: $BACKUP_DIR"
+}
+
+check_acme_home_backup_environment()
+{
+    require_command tar
+    [ -d "$ACME_HOME" ] || die "ACME home not found: $ACME_HOME"
+    [ -d "$ACME_HOME_BACKUP_DIR" ] ||
+        die "ACME home backup directory not found: $ACME_HOME_BACKUP_DIR"
 }
 
 check_npm_environment()
@@ -468,6 +479,50 @@ EOF
 
     [ "$failed" -eq 0 ] || { error "One or more certificate backups failed"; return 1; }
     log "All certificate backups completed"
+    return 0
+}
+
+# The per-certificate archives above are deployment history. This archive has a
+# different job: preserve the complete acme.sh working context after the Friday
+# maintenance run so account state, renewal recipes and hooks can be restored
+# together on a clean DSM installation.
+#
+# The destination is installation policy and therefore comes from the cfg rather
+# than being derived in code. Write through a process-specific temporary name so
+# an interrupted tar can never masquerade as a complete recovery archive.
+
+backup_acme_home()
+{
+    check_acme_home_backup_environment
+
+    acme_parent=${ACME_HOME%/*}
+    acme_name=${ACME_HOME##*/}
+
+    [ -n "$acme_parent" ] || acme_parent=/
+    [ -n "$acme_name" ] || {
+        error "Refusing to archive invalid ACME home path: $ACME_HOME"
+        return 1
+    }
+
+    archive="$ACME_HOME_BACKUP_DIR/acme-home-$(date '+%Y%m%d-%H%M%S').tar"
+    temporary="${archive}.tmp.$$"
+
+    log "Creating complete ACME home backup: $archive"
+    rm -f "$temporary"
+
+    if ! tar -cpf "$temporary" -C "$acme_parent" "$acme_name"; then
+        rm -f "$temporary"
+        error "Complete ACME home backup failed"
+        return 1
+    fi
+
+    mv "$temporary" "$archive" || {
+        rm -f "$temporary"
+        error "Could not install complete ACME home backup: $archive"
+        return 1
+    }
+
+    log "Complete ACME home backup created: $archive"
     return 0
 }
 
@@ -1125,9 +1180,10 @@ prune_old_test_directory()
     return 0
 }
 
-# Housekeeping deliberately knows only four kinds of script-created debris:
-# dated certificate archives, NPM database copies, Plex PKCS#12 copies and old
-# isolated test directories. Anything with a surprising name gets to live.
+# Housekeeping deliberately knows only five kinds of script-created debris:
+# dated certificate archives, complete ACME-home archives, NPM database copies,
+# Plex PKCS#12 copies and old isolated test directories. Anything with a
+# surprising name gets to live.
 #
 # find -mtime is used for age, while shell patterns restrict the candidates to
 # direct children with the exact formats produced above. The goal is boring
@@ -1150,6 +1206,10 @@ prune_old_data()
     done <<EOF
 $CERTIFICATES
 EOF
+
+    for old_file in "$ACME_HOME_BACKUP_DIR"/acme-home-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].tar; do
+        prune_old_file "$old_file" || failed=1
+    done
 
     for old_file in "$NPM_DB".bak.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
         prune_old_file "$old_file" || failed=1
@@ -1193,9 +1253,10 @@ deploy_all()
     return 0
 }
 
-# "all" is the scheduled production story in one place. Renewal and backup are
-# prerequisites; deployments then run as a group; housekeeping gets the last
-# word only after the certificate work completed successfully.
+# "all" is the scheduled production story in one place. Renewal and per-certificate
+# backup are prerequisites; deployments then run as a group; housekeeping follows
+# the certificate work, and the complete ACME-home archive is deliberately last so
+# it represents the known-good state left behind by the Friday maintenance run.
 
 run_all()
 {
@@ -1204,6 +1265,7 @@ run_all()
     backup_all || return 1
     deploy_all || return 1
     prune_old_data || return 1
+    backup_acme_home || return 1
     log "Full certificate chain completed successfully"
     return 0
 }
@@ -1218,6 +1280,7 @@ run_action()
     case "$action" in
         renew) renew_all ;;
         backup) backup_all ;;
+        acmebackup) backup_acme_home ;;
         npm) deploy_npm ;;
         pihole) deploy_pihole ;;
         router) deploy_router ;;
