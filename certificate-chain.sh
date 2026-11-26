@@ -408,13 +408,207 @@ renew_certificate()
     return 0
 }
 
+# SRM owns the WAN forwarding rule. Keep its credentials and session out of
+# command arguments and logs. The API accepts a complete rule table, so read
+# the current table before every change and verify it again afterwards.
+
+# CIFS credentials are data, not a shell fragment. Read only the requested
+# field, preserving spaces, equals signs and other password characters.
+# Require a root-owned regular file with no group or other permissions.
+
+srm_read_credential()
+{
+    python3 - "$SRM_CREDENTIALS_FILE" "$1" <<'PY_CREDENTIALS'
+import os
+import stat
+import sys
+
+try:
+    with open(sys.argv[1], encoding='utf-8', newline='') as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise ValueError('insecure credentials file')
+        prefix = sys.argv[2] + '='
+        values = [line.rstrip('\r\n')[len(prefix):] for line in handle
+                  if line.startswith(prefix)]
+        if len(values) != 1 or not values[0] or '\x00' in values[0]:
+            raise ValueError('missing or duplicate credential')
+        sys.stdout.write(values[0])
+except (OSError, ValueError):
+    sys.exit(1)
+PY_CREDENTIALS
+}
+
+srm_api()
+{
+    SRM_URL="$SRM_URL" SRM_USERNAME="$SRM_USERNAME" \
+    SRM_PASSWORD="$SRM_PASSWORD" SRM_PORTFORWARD_SERVICE="$SRM_PORTFORWARD_SERVICE" \
+    SRM_VERIFY_TLS="${SRM_VERIFY_TLS:-yes}" SRM_CA_FILE="${SRM_CA_FILE:-}" \
+    SRM_SID="${SRM_SID:-}" python3 - "$1" <<'PY'
+import json
+import os
+import ssl
+import sys
+import urllib.parse
+import urllib.request
+
+try:
+    operation = sys.argv[1]
+    base = os.environ['SRM_URL'].rstrip('/')
+    if not base.startswith('https://'):
+        raise ValueError('SRM_URL must use HTTPS')
+    verify = os.environ['SRM_VERIFY_TLS']
+    if verify == 'yes':
+        context = ssl.create_default_context(cafile=os.environ['SRM_CA_FILE'] or None)
+    elif verify == 'no':
+        context = ssl._create_unverified_context()
+    else:
+        raise ValueError('SRM_VERIFY_TLS must be yes or no')
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                         urllib.request.HTTPSHandler(context=context))
+    api = 'SYNO.Core.Network.Router.PortForward'
+    entry = '_______________________________________________________entry.cgi'
+    sid = os.environ['SRM_SID']
+
+    def call(path, **params):
+        request = urllib.request.Request(base + '/webapi/' + path,
+            data=urllib.parse.urlencode(params).encode('utf-8'))
+        with opener.open(request, timeout=30) as response:
+            result = json.load(response)
+        if result.get('success') is not True:
+            raise ValueError('SRM API rejected {} (code {})'.format(
+                params.get('method'), result.get('error', {}).get('code', '?')))
+        return result.get('data', {})
+
+    if operation == 'login':
+        data = call('auth.cgi', api='SYNO.API.Auth', version=2, method='login',
+                    account=os.environ['SRM_USERNAME'], passwd=os.environ['SRM_PASSWORD'],
+                    session='SRM', format='sid')
+        if not isinstance(data.get('sid'), str) or not data['sid']:
+            raise ValueError('SRM did not return a session')
+        print(data['sid'])
+    elif operation == 'logout':
+        call('auth.cgi', api='SYNO.API.Auth', version=2, method='logout',
+             session='SRM', _sid=sid)
+    elif operation in ('open', 'close'):
+        def get_rules():
+            rules = call(entry, api=api, version=1, method='get', _sid=sid)['rules']
+            if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
+                raise ValueError('Invalid SRM rule table')
+            return rules
+
+        rules = get_rules()
+        matches = [r for r in rules if r.get('service') == os.environ['SRM_PORTFORWARD_SERVICE']]
+        if len(matches) != 1:
+            raise ValueError('Expected exactly one matching SRM service')
+        rule = matches[0]
+        if str(rule.get('sourcePort')) != '80' or not isinstance(rule.get('enabled'), bool):
+            raise ValueError('Selected SRM service is not a valid port 80 rule')
+        desired = operation == 'open'
+        if rule['enabled'] != desired:
+            rule['enabled'] = desired
+            call(entry, api=api, version=1, method='set',
+                 rules=json.dumps(rules, separators=(',', ':')), _sid=sid)
+            actual = get_rules()
+            if sorted(actual, key=lambda r: str(r['id'])) != sorted(rules, key=lambda r: str(r['id'])):
+                raise ValueError('SRM rule table differs from requested state')
+    else:
+        raise ValueError('Unknown SRM operation')
+except Exception as exc:
+    # Do not print HTTP bodies, request parameters, credentials or session IDs.
+    if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError):
+        print('SRM: ' + str(exc), file=sys.stderr)
+    else:
+        print('SRM request failed: ' + type(exc).__name__, file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+srm_login()
+{
+    SRM_SID=$(srm_api login) || return 1
+    [ -n "$SRM_SID" ]
+}
+
+srm_logout()
+{
+    [ -n "${SRM_SID:-}" ] || return 0
+    srm_api logout || return 1
+    SRM_SID=
+}
+
+# Cleanup is armed before opening the port: a timeout after SRM applies the
+# change is still a possible open port. A fresh session gets one retry if the
+# original session has expired. Never report success with an unverified closure.
+
+srm_cleanup()
+{
+    srm_status=$1
+    trap - 0
+    trap '' HUP INT TERM
+    if [ "${srm_close_required:-0}" -eq 1 ]; then
+        log "Closing SRM port 80 forwarding"
+        if ! srm_api close; then
+            error "SRM closure failed; retrying with a fresh session"
+            srm_logout || :
+            if ! srm_login || ! srm_api close; then
+                error "SRM port 80 closure NOT verified; check router immediately"
+                srm_status=1
+            else
+                log "SRM port 80 forwarding disabled"
+            fi
+        else
+            log "SRM port 80 forwarding disabled"
+        fi
+    fi
+    if ! srm_logout; then
+        error "SRM logout failed"
+        srm_status=1
+    fi
+    if [ "${srm_lock_held:-0}" -eq 1 ]; then
+        rmdir "$srm_lock" || srm_status=1
+    fi
+    exit "$srm_status"
+}
+
 # Try every configured domain before reporting the combined result. One failed
 # certificate should not prevent independent renewals from getting their chance.
 
 renew_all()
-{
+(
     failed=0
     check_renew_environment
+
+    case "${SRM_ENABLED:-no}" in
+        no) ;;
+        yes)
+            require_command python3
+            [ -n "${SRM_CREDENTIALS_FILE:-}" ] ||
+                die "SRM_CREDENTIALS_FILE is missing"
+            SRM_USERNAME=$(srm_read_credential username) ||
+                die "SRM username missing or credentials file invalid or insecure"
+            SRM_PASSWORD=$(srm_read_credential password) ||
+                die "SRM password missing or credentials file invalid or insecure"
+            [ -n "${SRM_URL:-}" ] && [ -n "${SRM_USERNAME:-}" ] &&
+            [ -n "${SRM_PASSWORD:-}" ] && [ -n "${SRM_PORTFORWARD_SERVICE:-}" ] ||
+                die "SRM forwarding enabled but configuration is incomplete"
+            SRM_SID=
+            srm_close_required=0
+            srm_lock_held=0
+            srm_lock=/tmp/certificate-chain-srm.lock
+            trap 'srm_cleanup "$?"' 0
+            trap 'exit 1' HUP INT TERM
+            mkdir "$srm_lock" 2>/dev/null || die "SRM renewal lock exists: $srm_lock"
+            srm_lock_held=1
+            srm_login || die "SRM login failed"
+            srm_close_required=1
+            log "Opening SRM port 80 forwarding"
+            srm_api open || die "SRM port 80 opening failed"
+            log "SRM port 80 forwarding enabled"
+            ;;
+        *) die "SRM_ENABLED must be yes or no" ;;
+    esac
+
     log "Starting certificate renewal"
 
     while IFS=: read -r domain npm_id; do
@@ -427,7 +621,7 @@ EOF
     [ "$failed" -eq 0 ] || { error "One or more certificate renewals failed"; return 1; }
     log "All certificate renewals completed"
     return 0
-}
+)
 
 # Build the archive under a process-specific temporary name, then rename it into
 # place. An interrupted tar command must never leave a plausible final archive.

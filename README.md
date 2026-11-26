@@ -190,7 +190,54 @@ DNS provider is responsible for this week's entertainment.
 
 HTTP-01 requires public TCP port 80 to reach the configured challenge webroot
 when validation is required, including during staging tests. DNS-01 does not
-require incoming HTTP access. The script does not open or close router ports.
+require incoming HTTP access. Optional SRM integration can manage an existing
+port 80 forwarding rule for the renewal window.
+
+## Optional SRM port forwarding
+
+Set `SRM_ENABLED="yes"` in the private configuration to let the NAS manage an
+existing named port 80 forwarding rule on SRM. Set `SRM_URL`,
+`SRM_CREDENTIALS_FILE` and `SRM_PORTFORWARD_SERVICE` to the local router settings.
+
+The credentials file is a separate root-owned file with mode 600, using the
+same format as a CIFS credentials file:
+
+```ini
+username=your-router-user
+password=your-router-password
+```
+
+If the existing `/root/.smbcredentials` already contains the correct router
+credentials, point `SRM_CREDENTIALS_FILE` at it. An optional `domain=` line is
+ignored. The file is parsed as data, not sourced as shell code. Missing,
+duplicate or empty credentials and insecure file permissions stop the renewal
+before the forwarding rule is changed.
+
+When migrating an existing configuration, remove `SRM_USERNAME` and
+`SRM_PASSWORD` from the cfg and set `SRM_CREDENTIALS_FILE` instead. Keep the
+credentials file outside the repository. One password in one protected place
+is quite enough administration for a Friday morning.
+
+Use a trusted HTTPS certificate and
+hostname, or configure `SRM_CA_FILE` for a local CA. `SRM_VERIFY_TLS="no"`
+explicitly disables certificate verification and should only be used with an
+understanding of the risk on the local network.
+
+The script logs in, reads the current forwarding table, changes only the
+selected rule's enabled flag, submits the table and checks the result. It closes
+the rule at the end of `renew`, `all` or the renewal phase of `staging`, even if
+it was already open at the beginning. The ordinary `test` action never touches
+SRM. Other rules are preserved from the live table; avoid concurrent changes
+in SRM during this operation.
+
+Cleanup also runs on ordinary failures and handled signals, and retries closure
+with a fresh session if necessary. A failed closure is reported as an error.
+The local lock prevents overlapping SRM renewal runs. A power failure or SIGKILL
+can leave the rule open and the lock directory behind. Check SRM and remove
+`/tmp/certificate-chain-srm.lock` only after confirming no run is active.
+
+The router does not need to spend the entire week preparing for a conversation
+that lasts a few minutes.
 
 New certificates need an established ACME renewal recipe, the appropriate DSM
 deployment configuration and an existing matching NPM custom certificate

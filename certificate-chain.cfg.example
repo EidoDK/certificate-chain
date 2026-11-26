@@ -77,3 +77,18 @@ station.ddns.example:11
 *.survey.example:8
 $PRIMARY_DOMAIN:9
 "
+
+# Optional SRM port forwarding for HTTP-01. The existing named port 80 rule is
+# enabled before renewal and disabled afterwards, including staging. No new
+# rule is created. Credentials are read from a separate root-owned file
+# (mode 600) in CIFS format: username=... and password=... on separate lines.
+# An optional domain= line is ignored. An existing CIFS file may be reused.
+# Use a trusted HTTPS hostname or CA where possible. Turning verification off
+# accepts an unverified router certificate and is a deliberate local risk.
+
+SRM_ENABLED="no"
+SRM_URL="https://router.example:8001"
+SRM_CREDENTIALS_FILE="/root/.smbcredentials"
+SRM_PORTFORWARD_SERVICE="Web"
+SRM_VERIFY_TLS="yes"
+# SRM_CA_FILE="/path/to/trusted-ca.pem"
