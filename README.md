@@ -39,13 +39,13 @@ Convincing the household that renewal happened requires administration.
 
 `certificate-chain.sh` owns one complete weekly certificate run on Synology DSM.
 
-It force-renews every configured wildcard certificate through `acme.sh`, backs
+It force-renews every configured certificate through `acme.sh`, backs
 up the resulting certificate directories and deploys the same known source
 material to every consumer. After a successful production chain it also archives
 the complete ACME home as the final known-good recovery state.
 
-The primary wildcard is used for Pi-hole, Plex and the router handoff. Every
-configured wildcard is copied to its matching Nginx Proxy Manager certificate
+The primary certificate is used for Pi-hole, Plex and the router handoff. Every
+configured certificate is copied to its matching Nginx Proxy Manager certificate
 ID.
 
 NPM receives both the files and the correct expiry metadata. Pi-hole receives a
@@ -62,7 +62,7 @@ because the files are nearby.
 
 The normal `all` action performs the production sequence in this order:
 
-1. Force-renew every configured wildcard certificate in configuration order.
+1. Force-renew every configured certificate in configuration order.
 2. Back up every renewed ACME certificate directory.
 3. Deploy all certificates to Nginx Proxy Manager.
 4. Deploy the primary certificate to Pi-hole.
@@ -97,7 +97,10 @@ DSM certificates with `restart_httpd=false`. The final certificate retains the
 normal `synology_dsm` deploy hook and performs the one deliberate WebStation
 restart after the preceding certificates are already installed.
 
-The order in `CERTIFICATES` therefore matters.
+The order in `CERTIFICATES` therefore matters. Ordinary and wildcard
+certificates follow the same rules. When adding a certificate to Ugly_Reload,
+allow for its initial handoff run before expecting the no-restart behaviour
+described here.
 
 `certificate-chain` does not replace Ugly_Reload, and Ugly_Reload does not
 replace certificate-chain. One prevents the DSM deployment race. The other
@@ -150,8 +153,49 @@ quote values containing spaces and preserve the multiline certificate table.
 | `ROUTER_DST` | Mounted router `Incoming` directory |
 | `PLEX_PACKAGE` | Synology Plex package name |
 | `PLEX_DIR` | Local Plex PKCS#12 output and history directory |
-| `PRIMARY_DOMAIN` | Wildcard shared by Pi-hole, Plex and the router |
-| `CERTIFICATES` | Ordered `domain:NPM-ID` records for the complete renewal batch |
+| `PRIMARY_DOMAIN` | Exact ACME main domain of the certificate shared by Pi-hole, Plex and the router |
+| `CERTIFICATES` | Ordered `certificate-name:NPM-ID` records for the complete renewal batch |
+
+### Certificate names
+
+`CERTIFICATES` uses the exact main domain recorded by `acme.sh`, including the
+literal `*.` prefix for wildcard certificates. Ordinary hostnames, including
+DDNS names, are listed without it. `PRIMARY_DOMAIN` uses the same convention
+and must match one of the configured records.
+
+```sh
+PRIMARY_DOMAIN="*.router.example"
+
+CERTIFICATES="
+home.ddns.example:10
+station.ddns.example:11
+*.mail.example:6
+*.services.example:7
+*.survey.example:8
+$PRIMARY_DOMAIN:9
+"
+```
+
+Older configurations listed wildcard domains without the `*.` prefix. When
+updating, change those entries and `PRIMARY_DOMAIN` to their full certificate
+names. The numbers are the IDs of existing custom certificates in NPM, not
+positions in the renewal batch.
+
+The script no longer manufactures wildcard names. A certificate that never
+asked for a star does not need one awarded by the maintenance department.
+
+Each certificate retains its own ACME renewal recipe. DNS-01 and HTTP-01 can
+therefore coexist in the same batch without the script having to know which
+DNS provider is responsible for this week's entertainment.
+
+HTTP-01 requires public TCP port 80 to reach the configured challenge webroot
+when validation is required, including during staging tests. DNS-01 does not
+require incoming HTTP access. The script does not open or close router ports.
+
+New certificates need an established ACME renewal recipe, the appropriate DSM
+deployment configuration and an existing matching NPM custom certificate
+before joining the batch. The final certificate must retain the normal
+`synology_dsm` hook if it is to own the one deliberate WebStation restart.
 
 The public example uses reserved `.example` names. The live
 `certificate-chain.cfg` belongs beside the script on the NAS and should not be
@@ -218,7 +262,7 @@ That would be a surprisingly elaborate way to make every browser angry.
 
 | Action | Behaviour |
 |---|---|
-| `renew` | Force-renew every configured wildcard certificate |
+| `renew` | Force-renew every configured certificate |
 | `backup` | Archive every configured ACME certificate directory |
 | `acmebackup` | Archive the complete ACME home as a recovery snapshot |
 | `npm` | Deploy all certificates to NPM and repair its expiry metadata |
@@ -400,6 +444,8 @@ general invitation for `rm -rf` to express itself creatively.
 ## Status
 
 This is working code from my own Synology DSM and SRM environment.
+The mixed-certificate configuration extends that same chain to ordinary
+hostnames without making them a separate species of certificate.
 
 The shell is intentionally conservative because both systems ship BusyBox and
 private platform tools with their own opinions about modern convenience.

@@ -61,15 +61,19 @@ PLEX_DIR="/volume1/docker/plexcert"
 # This wildcard supplies Pi-hole, Plex and the router handoff. It must also be
 # present in CERTIFICATES so renewal and the three consumers share one source.
 
-PRIMARY_DOMAIN="router.example"
+PRIMARY_DOMAIN="*.router.example"
 
-# Each record is domain:NPM-ID. Order matters: the early certificates may use a
+# Each record is certificate-name:NPM-ID. Use the exact acme.sh main domain,
+# including the literal *. prefix for wildcard certificates. Ordinary hostnames
+# are listed without that prefix. Order matters: the early certificates may use a
 # no-restart deployment hook, while PRIMARY_DOMAIN remains last and performs the
 # one deliberate DSM/WebStation restart at the end of the renewal batch.
 
 CERTIFICATES="
-mail.example:6
-services.example:7
-survey.example:8
+home.ddns.example:10
+station.ddns.example:11
+*.mail.example:6
+*.services.example:7
+*.survey.example:8
 $PRIMARY_DOMAIN:9
 "

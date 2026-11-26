@@ -5,7 +5,7 @@
 # certificate-chain.sh - one weekly certificate run, several consumers.
 #
 # Purpose:
-# Force-renew the wildcard certificates during the planned maintenance window,
+# Force-renew the configured certificates during the planned maintenance window,
 # back up the resulting ACME directories and deploy the same known material to
 # Nginx Proxy Manager, Pi-hole, the router handoff and Plex.
 #
@@ -14,7 +14,7 @@
 # from the same ACME directory as NPM, Pi-hole and the router export.
 #
 # Roadmap:
-#   1. Renew every configured wildcard certificate with acme.sh.
+#   1. Renew every configured certificate with acme.sh.
 #   2. Archive each freshly renewed certificate directory.
 #   3. Deploy all targets, allowing independent targets to finish their work.
 #   4. Repair NPM's stored expiry dates from the deployed certificates.
@@ -262,24 +262,23 @@ require_command()
     command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
 }
 
-# acme.sh stores wildcard ECC certificates in directories named *.<domain>_ecc.
-# The quoted asterisk is data here, not a shell glob to expand at this point.
+# acme.sh stores ECC certificates in directories named <main-domain>_ecc.
+# The configured main domain includes a literal wildcard prefix when needed.
 
 certificate_dir()
 {
     domain=$1
-    printf '%s/*.%s_ecc\n' "$ACME_HOME" "$domain"
+    printf '%s/%s_ecc\n' "$ACME_HOME" "$domain"
 }
 
-# acme.sh keeps the renewal recipe beside each wildcard certificate. The file
-# name also contains a literal asterisk because the configured main domain is
-# the wildcard itself.
+# acme.sh keeps the renewal recipe beside each certificate, named after the
+# exact configured main domain.
 
 certificate_config()
 {
     domain=$1
     src=$(certificate_dir "$domain")
-    printf '%s/*.%s.conf\n' "$src" "$domain"
+    printf '%s/%s.conf\n' "$src" "$domain"
 }
 
 # Validate the complete source set before a target is allowed to copy anything.
@@ -292,8 +291,8 @@ check_certificate_files()
     src=$(certificate_dir "$domain")
 
     [ -d "$src" ] || { error "Certificate directory not found: $src"; return 1; }
-    [ -f "$src/*.$domain.cer" ] || { error "Certificate file not found: $src/*.$domain.cer"; return 1; }
-    [ -f "$src/*.$domain.key" ] || { error "Private key not found: $src/*.$domain.key"; return 1; }
+    [ -f "$src/$domain.cer" ] || { error "Certificate file not found: $src/$domain.cer"; return 1; }
+    [ -f "$src/$domain.key" ] || { error "Private key not found: $src/$domain.key"; return 1; }
     [ -f "$src/fullchain.cer" ] || { error "Full chain not found: $src/fullchain.cer"; return 1; }
     [ -f "$src/ca.cer" ] || { error "CA certificate not found: $src/ca.cer"; return 1; }
 
@@ -390,7 +389,7 @@ sys.stdout.write(password)
 PY
 }
 
-# Renew exactly one wildcard. --force is policy, not a workaround: every target
+# Renew exactly one configured certificate. --force is policy, not a workaround: every target
 # is fed from this run's known source set. The persisted per-certificate acme.sh
 # configuration decides whether this invocation uses Ugly_Reload or the final
 # normal synology_dsm hook; this loop's ordering makes that distinction useful.
@@ -398,19 +397,19 @@ PY
 renew_certificate()
 {
     domain=$1
-    log "Renewing *.$domain"
+    log "Renewing $domain"
 
-    if ! sh "$ACME_SH" --renew --force -d "*.$domain" --home "$ACME_HOME" --server "$ACME_SERVER"; then
-        error "Renewal failed for *.$domain"
+    if ! sh "$ACME_SH" --renew --force -d "$domain" --home "$ACME_HOME" --server "$ACME_SERVER"; then
+        error "Renewal failed for $domain"
         return 1
     fi
 
-    log "Renewal completed for *.$domain"
+    log "Renewal completed for $domain"
     return 0
 }
 
 # Try every configured domain before reporting the combined result. One failed
-# wildcard should not prevent independent renewals from getting their chance.
+# certificate should not prevent independent renewals from getting their chance.
 
 renew_all()
 {
@@ -437,7 +436,8 @@ backup_certificate()
 {
     domain=$1
     src=$(certificate_dir "$domain")
-    short_name=${domain%%.*}
+    short_name=${domain#\*.}
+    short_name=${short_name%%.*}
     archive="$BACKUP_DIR/$(date '+%y%m%d')_${short_name}.tar.gz"
     temporary="${archive}.tmp.$$"
 
@@ -447,7 +447,7 @@ backup_certificate()
 
     if ! tar -czf "$temporary" -C "$src" .; then
         rm -f "$temporary"
-        error "Backup failed for *.$domain"
+        error "Backup failed for $domain"
         return 1
     fi
 
@@ -542,36 +542,36 @@ copy_npm_certificate()
     check_certificate_files "$domain" || return 1
     [ -d "$dst" ] || { error "NPM certificate directory not found: $dst"; return 1; }
 
-    log "Copying *.$domain to NPM certificate ID $npm_id"
+    log "Copying $domain to NPM certificate ID $npm_id"
     rm -f "$fullchain_tmp" "$privkey_tmp"
 
     cp "$src/fullchain.cer" "$fullchain_tmp" || {
         rm -f "$fullchain_tmp" "$privkey_tmp"
-        error "Could not copy full chain for *.$domain"
+        error "Could not copy full chain for $domain"
         return 1
     }
 
-    cp "$src/*.$domain.key" "$privkey_tmp" || {
+    cp "$src/$domain.key" "$privkey_tmp" || {
         rm -f "$fullchain_tmp" "$privkey_tmp"
-        error "Could not copy private key for *.$domain"
+        error "Could not copy private key for $domain"
         return 1
     }
 
     chmod 600 "$privkey_tmp" || {
         rm -f "$fullchain_tmp" "$privkey_tmp"
-        error "Could not set private-key permissions for *.$domain"
+        error "Could not set private-key permissions for $domain"
         return 1
     }
 
     mv "$fullchain_tmp" "$dst/fullchain.pem" || {
         rm -f "$fullchain_tmp" "$privkey_tmp"
-        error "Could not install NPM full chain for *.$domain"
+        error "Could not install NPM full chain for $domain"
         return 1
     }
 
     mv "$privkey_tmp" "$dst/privkey.pem" || {
         rm -f "$privkey_tmp"
-        error "Could not install NPM private key for *.$domain"
+        error "Could not install NPM private key for $domain"
         return 1
     }
 
@@ -611,11 +611,11 @@ update_npm_expiry()
     [ -f "$cert" ] || { error "NPM certificate file not found: $cert"; return 1; }
 
     expiry=$(certificate_expiry "$cert") || {
-        error "Could not determine expiry for *.$domain"
+        error "Could not determine expiry for $domain"
         return 1
     }
 
-    [ -n "$expiry" ] || { error "Empty expiry value for *.$domain"; return 1; }
+    [ -n "$expiry" ] || { error "Empty expiry value for $domain"; return 1; }
 
     log "Updating NPM certificate ID $npm_id to $expiry"
 
@@ -737,7 +737,7 @@ deploy_pihole()
     log "Creating Pi-hole TLS file"
     rm -f "$temporary"
 
-    cat "$src/fullchain.cer" "$src/*.$domain.key" >"$temporary" || {
+    cat "$src/fullchain.cer" "$src/$domain.key" >"$temporary" || {
         rm -f "$temporary"
         error "Could not create Pi-hole TLS file"
         return 1
@@ -814,9 +814,9 @@ deploy_plex()
 
     if openssl pkcs12 -export \
         -out "$temporary" \
-        -inkey "$src/*.$domain.key" \
+        -inkey "$src/$domain.key" \
         -in "$src/fullchain.cer" \
-        -name "*.$domain" \
+        -name "$domain" \
         -certpbe AES-256-CBC \
         -keypbe AES-256-CBC \
         -macalg SHA256 \
@@ -869,8 +869,8 @@ deploy_router()
     log "Copying router certificate files to Incoming"
     rm -f "$cert_tmp" "$key_tmp" "$chain_tmp"
 
-    cp "$src/*.$domain.cer" "$cert_tmp" || { rm -f "$cert_tmp" "$key_tmp" "$chain_tmp"; error "Could not copy router certificate"; return 1; }
-    cp "$src/*.$domain.key" "$key_tmp" || { rm -f "$cert_tmp" "$key_tmp" "$chain_tmp"; error "Could not copy router private key"; return 1; }
+    cp "$src/$domain.cer" "$cert_tmp" || { rm -f "$cert_tmp" "$key_tmp" "$chain_tmp"; error "Could not copy router certificate"; return 1; }
+    cp "$src/$domain.key" "$key_tmp" || { rm -f "$cert_tmp" "$key_tmp" "$chain_tmp"; error "Could not copy router private key"; return 1; }
     cp "$src/ca.cer" "$chain_tmp" || { rm -f "$cert_tmp" "$key_tmp" "$chain_tmp"; error "Could not copy router chain"; return 1; }
 
     chmod 600 "$key_tmp" || { rm -f "$cert_tmp" "$key_tmp" "$chain_tmp"; error "Could not set router private-key permissions"; return 1; }
@@ -885,7 +885,7 @@ deploy_router()
     return 0
 }
 
-# Staging starts from the real renewal recipes because DNS challenge settings
+# Staging starts from the real renewal recipes because ACME challenge settings
 # belong to those recipes. The copy must not retain anything that can install a
 # certificate or execute a command after issuance. Clearing both deployment and
 # install-certificate state makes the cloned ACME home an issuance sandbox.
@@ -926,7 +926,7 @@ sanitize_staging_config()
     return 0
 }
 
-# Every configured wildcard must have a cloned recipe. A missing recipe would
+# Every configured certificate must have a cloned recipe. A missing recipe would
 # otherwise make a partial staging run look more complete than it really was.
 
 sanitize_staging_home()
@@ -982,7 +982,7 @@ remove_staging_directory()
 }
 
 # Exercise issuance without using production CA capacity. The real ACME home is
-# copied so the DNS recipes and credentials remain identical, then sanitized
+# copied so the validation recipes and credentials remain identical, then sanitized
 # before acme.sh is allowed to run. Backups and deployments stay inside the same
 # temporary root. The production database is read only to seed run_test's copy.
 
@@ -1198,7 +1198,8 @@ prune_old_data()
 
     while IFS=: read -r domain npm_id; do
         [ -n "$domain" ] || continue
-        short_name=${domain%%.*}
+        short_name=${domain#\*.}
+        short_name=${short_name%%.*}
 
         for old_file in "$BACKUP_DIR"/[0-9][0-9][0-9][0-9][0-9][0-9]_"$short_name".tar.gz; do
             prune_old_file "$old_file" || failed=1
