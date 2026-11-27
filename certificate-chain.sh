@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 ##############################################################################
-# certificate-chain.sh - one weekly certificate run, several consumers.
+# certificate-chain.sh - one scheduled certificate run, several consumers.
 #
 # Purpose:
 # Force-renew the configured certificates during the planned maintenance window,
@@ -14,7 +14,7 @@
 # from the same ACME directory as NPM, Pi-hole and the router export.
 #
 # Roadmap:
-#   1. Renew every configured certificate with acme.sh.
+#   1. Renew enabled native DSM and configured ACME certificate types.
 #   2. Archive each freshly renewed certificate directory.
 #   3. Deploy all targets, allowing independent targets to finish their work.
 #   4. Repair NPM's stored expiry dates from the deployed certificates.
@@ -144,6 +144,13 @@ die()
 
 validate_configuration()
 {
+    RENEW_QUICKCONNECT=${RENEW_QUICKCONNECT:-${QC:-no}}
+    RENEW_SYNOLOGY_DDNS=${RENEW_SYNOLOGY_DDNS:-${SD:-no}}
+    RENEW_WILDCARD=${RENEW_WILDCARD:-${WC:-yes}}
+    RENEW_EXTERNAL_DDNS=${RENEW_EXTERNAL_DDNS:-${DD:-yes}}
+    for flag in "$RENEW_QUICKCONNECT" "$RENEW_SYNOLOGY_DDNS" "$RENEW_WILDCARD" "$RENEW_EXTERNAL_DDNS"; do
+        case "$flag" in yes|no) ;; *) die "RENEW_QUICKCONNECT, RENEW_SYNOLOGY_DDNS, RENEW_WILDCARD and RENEW_EXTERNAL_DDNS must be yes or no" ;; esac
+    done
     [ -n "${ACME_HOME:-}" ] || die "ACME_HOME is missing in $CONFIG_FILE"
     [ -n "${ACME_SERVER:-}" ] || die "ACME_SERVER is missing in $CONFIG_FILE"
     [ -n "${ACME_STAGING_SERVER:-}" ] || die "ACME_STAGING_SERVER is missing in $CONFIG_FILE"
@@ -231,7 +238,9 @@ Configuration:
   Override with CERTIFICATE_CHAIN_CONFIG=/path/to/certificate-chain.cfg
 
 Actions:
-  renew      Renew all certificates with acme.sh
+  renew      Renew enabled DSM and acme.sh certificate types
+  dsmrenew   Renew enabled QuickConnect and Synology DDNS certificates only
+  dsmlist    Discover enabled DSM certificate targets without renewing
   backup     Back up all certificate directories
   acmebackup Back up the complete ACME home
   npm        Deploy all certificates to Nginx Proxy Manager
@@ -571,17 +580,101 @@ srm_cleanup()
     exit "$srm_status"
 }
 
+# DSM owns QuickConnect and its own DDNS certificates. Discover live IDs, not
+# editable descriptions. Never request verbose output: DSM prints private keys.
+# Restrict DDNS to Synology's domain suffixes and the native wildcard SAN.
+dsm_targets()
+(
+    [ "$RENEW_QUICKCONNECT" = yes ] || [ "$RENEW_SYNOLOGY_DDNS" = yes ] || return 0
+    require_command jq
+    api_output=$(/usr/syno/bin/synowebapi --exec-fastwebapi api="SYNO.Core.Certificate.CRT" method="list" version="1") || return 1
+    printf '%s\n' "$api_output" | sed -n '/^{/,$p' | jq -r --arg qc "$RENEW_QUICKCONNECT" --arg sd "$RENEW_SYNOLOGY_DDNS" '
+        if .success != true or (.data.certificates | type) != "array" then
+            error("DSM certificate listing failed")
+        else
+            [.data.certificates[]
+             | select(.renewable == true and .is_broken == false)
+             | . as $c | (.subject.common_name | ascii_downcase) as $cn
+             | select((.subject.sub_alt_name | map(ascii_downcase) | index("*." + $cn)) != null)
+             | if $qc == "yes" and .user_deletable == false and ($cn | endswith(".quickconnect.to")) then
+                   ["QC", .id, $cn]
+               elif $sd == "yes" and .user_deletable == true and ($cn | test("\\.(synology\\.me|diskstation\\.me|i234\\.me|myds\\.me|dscloud\\.(biz|me|mobi)|dsmynas\\.(com|net|org)|familyds\\.(com|net|org))$")) then
+                   ["SD", .id, $cn]
+               else empty end]
+            | if any(.[]; (.[1] | type) != "string" or (.[1] | test("^[A-Za-z0-9]+$") | not)) then error("Invalid DSM certificate ID") else .[] | @tsv end
+        end'
+)
+
+renew_dsm()
+(
+    [ "$RENEW_QUICKCONNECT" = yes ] || [ "$RENEW_SYNOLOGY_DDNS" = yes ] || return 0
+    targets=$(dsm_targets) || { error "DSM certificate discovery failed"; return 1; }
+    failed=0
+    for category in QC SD; do
+        case "$category:$RENEW_QUICKCONNECT:$RENEW_SYNOLOGY_DDNS" in QC:yes:*|SD:*:yes) ;; *) continue ;; esac
+        if ! printf '%s\n' "$targets" | grep -q "^$category[[:space:]]"; then
+            error "No eligible DSM certificate found for $category"
+            failed=1
+        fi
+    done
+    while IFS="$(printf '\t')" read -r category cert_id cert_name; do
+        [ -n "$cert_id" ] || continue
+        log "Renewing DSM $category certificate: $cert_name ($cert_id)"
+        if result=$(/usr/syno/sbin/syno-letsencrypt renew -c "$cert_id" 2>/dev/null) &&
+            printf '%s\n' "$result" | jq -e --arg id "$cert_id" '.error == 0 and .id == $id' >/dev/null; then
+            log "DSM certificate renewal completed for $cert_name"
+        else
+            # Only emit the structured error fields, never raw client output.
+            detail=$(printf '%s\n' "$result" | jq -c '{error, msg}' 2>/dev/null) || detail="Invalid client response"
+            error "DSM certificate renewal failed for $cert_name: $detail"
+            failed=1
+        fi
+    done <<EOF
+$targets
+EOF
+    return "$failed"
+)
+
+# RENEW_WILDCARD and RENEW_EXTERNAL_DDNS select renewal only; backup and consumers still use the complete
+# configured ACME source set. Staging never calls the native DSM client.
+selected_acme_targets()
+{
+    while IFS=: read -r selected_domain selected_npm_id; do
+        [ -n "$selected_domain" ] || continue
+        case "$selected_domain" in
+            \*.*) [ "$RENEW_WILDCARD" = yes ] || continue ;;
+            *) [ "$RENEW_EXTERNAL_DDNS" = yes ] || continue ;;
+        esac
+        printf '%s:%s\n' "$selected_domain" "$selected_npm_id"
+    done <<EOF
+$CERTIFICATES
+EOF
+}
+
 # Try every configured domain before reporting the combined result. One failed
 # certificate should not prevent independent renewals from getting their chance.
 
 renew_all()
 (
     failed=0
+    selected=$(selected_acme_targets)
+    if [ -z "$selected" ]; then
+        log "No ACME certificate types enabled"
+        return 0
+    fi
     check_renew_environment
+    # The normal primary hook owns the final restart. Refuse a partial batch
+    # that would leave no-restart imports pending in production.
+    if [ "$STAGING_MODE" -eq 0 ] && ! printf '%s\n' "$selected" | cut -d: -f1 | grep -Fxq "$PRIMARY_DOMAIN"; then
+        error "Selected ACME renewals exclude PRIMARY_DOMAIN; final DSM restart cannot be guaranteed"
+        return 1
+    fi
 
     case "${SRM_ENABLED:-no}" in
         no) ;;
         yes)
+            [ "$RENEW_EXTERNAL_DDNS" = yes ] && printf '%s\n' "$selected" | grep -q '^[^*]' || { log "No HTTP-01 targets selected; SRM forwarding unchanged"; }
+            if [ "$RENEW_EXTERNAL_DDNS" = yes ] && printf '%s\n' "$selected" | grep -q '^[^*]'; then
             require_command python3
             [ -n "${SRM_CREDENTIALS_FILE:-}" ] ||
                 die "SRM_CREDENTIALS_FILE is missing"
@@ -605,6 +698,7 @@ renew_all()
             log "Opening SRM port 80 forwarding"
             srm_api open || die "SRM port 80 opening failed"
             log "SRM port 80 forwarding enabled"
+            fi
             ;;
         *) die "SRM_ENABLED must be yes or no" ;;
     esac
@@ -615,7 +709,7 @@ renew_all()
         [ -n "$domain" ] || continue
         renew_certificate "$domain" || failed=1
     done <<EOF
-$CERTIFICATES
+$selected
 EOF
 
     [ "$failed" -eq 0 ] || { error "One or more certificate renewals failed"; return 1; }
@@ -1456,11 +1550,14 @@ deploy_all()
 run_all()
 {
     log "Full certificate chain started"
+    native_failed=0
+    renew_dsm || native_failed=1
     renew_all || return 1
     backup_all || return 1
     deploy_all || return 1
     prune_old_data || return 1
     backup_acme_home || return 1
+    [ "$native_failed" -eq 0 ] || { error "ACME chain completed; DSM renewal failed"; return 1; }
     log "Full certificate chain completed successfully"
     return 0
 }
@@ -1473,7 +1570,14 @@ run_action()
     action=$1
 
     case "$action" in
-        renew) renew_all ;;
+        renew)
+            native_failed=0
+            renew_dsm || native_failed=1
+            renew_all || return 1
+            return "$native_failed"
+            ;;
+        dsmrenew) renew_dsm ;;
+        dsmlist) dsm_targets ;;
         backup) backup_all ;;
         acmebackup) backup_acme_home ;;
         npm) deploy_npm ;;

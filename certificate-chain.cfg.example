@@ -12,6 +12,12 @@
 # values containing spaces and preserve the multiline certificate-table form.
 ##############################################################################
 
+# Certificate types to renew (yes/no). DSM types are production only.
+RENEW_QUICKCONNECT="no"
+RENEW_SYNOLOGY_DDNS="no"
+RENEW_WILDCARD="yes"
+RENEW_EXTERNAL_DDNS="yes"
+
 # ACME owns the source material. The staging server name is explicit because a
 # staging renewal must never fall back to the production Let's Encrypt server.
 

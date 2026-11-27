@@ -1,6 +1,6 @@
 # certificate-chain
 
-One weekly renewal batch. Several certificate consumers. One deliberate WebStation restart.
+One scheduled renewal batch. Several certificate consumers. One deliberate WebStation restart.
 
 Over the course of fighting [comatose printers](https://github.com/EidoDK/keepalive), 
 restarting WebStations, and generally dealing with appliances that refuse to renew 
@@ -37,9 +37,9 @@ Convincing the household that renewal happened requires administration.
 
 ## What it does
 
-`certificate-chain.sh` owns one complete weekly certificate run on Synology DSM.
+`certificate-chain.sh` owns one complete scheduled certificate run on Synology DSM.
 
-It force-renews every configured certificate through `acme.sh`, backs
+It optionally renews native DSM certificates, force-renews enabled ACME certificate types, backs
 up the resulting certificate directories and deploys the same known source
 material to every consumer. After a successful production chain it also archives
 the complete ACME home as the final known-good recovery state.
@@ -62,8 +62,8 @@ because the files are nearby.
 
 The normal `all` action performs the production sequence in this order:
 
-1. Force-renew every configured certificate in configuration order.
-2. Back up every renewed ACME certificate directory.
+1. Renew enabled native DSM certificates, then force-renew enabled ACME certificates in configuration order.
+2. Back up every configured ACME certificate directory.
 3. Deploy all certificates to Nginx Proxy Manager.
 4. Deploy the primary certificate to Pi-hole.
 5. Stage the primary certificate for the router.
@@ -193,6 +193,34 @@ when validation is required, including during staging tests. DNS-01 does not
 require incoming HTTP access. Optional SRM integration can manage an existing
 port 80 forwarding rule for the renewal window.
 
+## Certificate type switches
+
+`RENEW_QUICKCONNECT` enables native QuickConnect renewal; `RENEW_SYNOLOGY_DDNS` enables native Synology DDNS
+renewal. `RENEW_WILDCARD` enables wildcard ACME renewal and `RENEW_EXTERNAL_DDNS` enables non-wildcard ACME
+renewal. All four accept `yes` or `no`. Configurations without switches default to native renewal off
+and ACME renewal on. Legacy QC, SD, WC and DD settings remain supported;
+the new names take precedence when both are set and nonempty. The ACME table remains the source for backup and deployment even
+when a renewal category is disabled. Native certificates are not added to that
+table or copied to ACME consumers.
+
+Native IDs are discovered through local `SYNO.Core.Certificate.CRT` WebAPI,
+using renewable, non-broken certificates, deletion policy, Synology domain
+suffixes and matching wildcard SANs. Editable descriptions are not used.
+The domain list reflects the observed Synology DDNS choices; new suffixes may
+need to be added. `dsmlist` is read-only; `dsmrenew` renews enabled native types
+using the production DSM client. Never use verbose DSM renewal output: it can
+print private keys. JSON success and the returned ID are checked. Native
+failures are reported after independent ACME work finishes, with a nonzero
+exit status. No automatic retry is attempted, including rate limits. RSA/ECC
+renewals can consume two issuances. Neither test nor staging invokes the
+native renewal client.
+
+SRM forwarding is opened only when non-wildcard ACME targets are selected.
+The primary ACME certificate must be included in a nonempty production ACME
+renewal batch to preserve its final restart hook. In the supplied wildcard-primary
+configuration, external-DDNS-only production renewal is therefore refused rather than
+silently leaving no-restart imports pending. Staging is exempt from this guard.
+
 ## Optional SRM port forwarding
 
 Set `SRM_ENABLED="yes"` in the private configuration to let the NAS manage an
@@ -309,7 +337,9 @@ That would be a surprisingly elaborate way to make every browser angry.
 
 | Action | Behaviour |
 |---|---|
-| `renew` | Force-renew every configured certificate |
+| `renew` | Renew enabled native DSM and ACME types |
+| `dsmrenew` | Renew enabled native DSM types only (production) |
+| `dsmlist` | Discover enabled native DSM targets without renewal |
 | `backup` | Archive every configured ACME certificate directory |
 | `acmebackup` | Archive the complete ACME home as a recovery snapshot |
 | `npm` | Deploy all certificates to NPM and repair its expiry metadata |
@@ -459,6 +489,10 @@ before using it elsewhere.
 ## Scheduling
 
 Scheduling is installation policy and is not hard-coded into the scripts.
+A fortnightly run is a sensible option, particularly when native RSA/ECC
+certificates consume two issuances per renewal. Avoid extra forced production
+renewals during troubleshooting; use `dsmlist` for discovery and `staging`
+for ACME issuance tests.
 
 In my environment the NAS runs the complete chain during the Friday maintenance
 window. The router imports the staged certificate shortly afterward, and the
